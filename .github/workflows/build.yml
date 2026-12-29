@@ -1,0 +1,76 @@
+name: build
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+
+      - name: Make the project from the jar
+        shell: bash
+        run: |
+          jar=$(ls marrow*.jar 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$jar" ]; then echo "Upload marrow-1.0.2.jar to the main page of the repo"; ls -a; exit 1; fi
+          echo "Using $jar"
+          mkdir -p project/src/main/java project/src/main/resources classes
+          unzip -q "$jar" -d classes
+          cp -r classes/assets classes/META-INF project/src/main/resources/
+          rm project/src/main/resources/META-INF/MANIFEST.MF
+
+          cat > project/settings.gradle <<'END'
+          pluginManagement { repositories { gradlePluginPortal(); maven { url = 'https://maven.neoforged.net/releases' } } }
+          rootProject.name = 'marrow'
+          END
+
+          cat > project/build.gradle <<'END'
+          plugins {
+              id 'java-library'
+              id 'net.neoforged.moddev' version '1.0.23'
+          }
+          version = '1.0.2'
+          base { archivesName = 'marrow' }
+          java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+          neoForge { version = '21.1.269' }
+          tasks.register('listLibs') {
+              def cp = configurations.compileClasspath
+              inputs.files(cp)
+              doLast { file('libs.txt').text = cp.files.collect { '-e=' + it }.join('\n') + '\n' }
+          }
+          END
+
+      - name: Turn the classes into Java code
+        shell: bash
+        run: |
+          gradle -p project listLibs
+          curl -fsSL -o vineflower.jar https://repo1.maven.org/maven2/org/vineflower/vineflower/1.11.1/vineflower-1.11.1.jar
+          mapfile -t libs < project/libs.txt
+          java -jar vineflower.jar "${libs[@]}" classes/com project/src/main/java/com
+
+      - name: Build
+        run: gradle -p project build
+
+      - name: Save the source code
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: marrow-source
+          path: |
+            project/settings.gradle
+            project/build.gradle
+            project/src
+
+      - name: Save the built mod
+        uses: actions/upload-artifact@v4
+        with:
+          name: marrow-jar
+          path: project/build/libs/*.jar
